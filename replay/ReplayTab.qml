@@ -19,7 +19,20 @@ Column {
   spacing: Style.spacing.md
 
   readonly property bool ready: replay !== null
-  readonly property bool armed: ready && replay.armed
+  // Atomic single-read views of replay. Compound `ready && replay.x` and
+  // `ready ? replay.x : fallback` BINDINGS race during teardown: `ready`
+  // (a binding itself) can still hold stale true when `replay` has already
+  // gone null — TypeError, ~10/hour in the journal. Each accessor reads
+  // `replay` once and null-checks inside the same expression, the pattern
+  // Panel.qml already uses. Event handlers (onClicked/onChanged) are safe —
+  // they read current state at call time.
+  readonly property bool armed: replay ? replay.armed : false
+  readonly property int replaySeconds: replay ? replay.seconds : 0
+  readonly property string replayQuality: replay ? replay.quality : "balanced"
+  readonly property string replayAudio: replay ? replay.audio : "desktop"
+  readonly property string replayStorage: replay ? replay.storage : "disk"
+  readonly property string replayClipDir: replay ? replay.clipDir : ""
+  readonly property string replayError: replay ? replay.error : ""
   readonly property int clipCount: clips && clips.clips ? clips.clips.length : 0
 
   // Transient capture coaching shown under the keybind row.
@@ -63,12 +76,13 @@ Column {
     width: parent.width
     label: root.armed ? "Replay buffer running" : "Replay buffer"
     description: {
-      if (!root.ready) return ""
-      if (root.replay.busy) return "working…"
+      var r = root.replay
+      if (!r) return ""
+      if (r.busy) return "working…"
       if (root.armed)
-        return "holding the last " + root.replay.seconds + "s of "
-             + root.replay.activeMonitor + " · ~" + root.estimateMb + "MB"
-      return "keeps the last " + root.replay.seconds + "s so you can save it after it happens"
+        return "holding the last " + r.seconds + "s of "
+             + r.activeMonitor + " · ~" + root.estimateMb + "MB"
+      return "keeps the last " + r.seconds + "s so you can save it after it happens"
     }
     checked: root.armed
     foreground: root.foreground
@@ -80,7 +94,7 @@ Column {
 
   Button {
     width: parent.width
-    text: "Save the last " + (root.ready ? root.replay.seconds : 30) + " seconds"
+    text: "Save the last " + (root.replaySeconds > 0 ? root.replaySeconds : 30) + " seconds"
     enabled: root.armed
     opacity: root.armed ? 1.0 : 0.4
     bordered: true
@@ -242,7 +256,7 @@ Column {
       { value: "600", label: "10m" },
       { value: "900", label: "15m" }
     ]
-    value: root.ready ? String(root.replay.seconds) : "300"
+    value: root.replaySeconds > 0 ? String(root.replaySeconds) : "300"
     foreground: root.foreground
     accent: Color.accent
     fontFamily: root.fontFamily
@@ -253,13 +267,13 @@ Column {
 
   Text {
     width: parent.width
-    visible: root.ready && root.replay.seconds >= 600 && root.replay.storage === "ram"
+    visible: root.replaySeconds >= 600 && root.replayStorage === "ram"
     wrapMode: Text.WordWrap
     color: Color.urgent
     opacity: 0.9
     font.family: root.fontFamily
     font.pixelSize: Style.font.caption
-    text: "A " + (root.replay.seconds / 60) + "-minute buffer in RAM costs "
+    text: "A " + (root.replaySeconds / 60) + "-minute buffer in RAM costs "
         + Math.round(root.estimateMb / 1024) + "GB held for the whole session. "
         + "Set storage to disk below unless you have headroom to burn."
   }
@@ -272,7 +286,7 @@ Column {
       label: "Quality"
       width: (parent.width - Style.spacing.md) / 2
       options: ["low", "balanced", "high", "ultra"]
-      value: root.ready ? root.replay.quality : "balanced"
+      value: root.replayQuality
       foreground: root.foreground
       fontFamily: root.fontFamily
       onChanged: function(v) { if (root.ready) root.replay.quality = v }
@@ -282,7 +296,7 @@ Column {
       label: "Audio"
       width: (parent.width - Style.spacing.md) / 2
       options: ["desktop", "both", "none"]
-      value: root.ready ? root.replay.audio : "desktop"
+      value: root.replayAudio
       foreground: root.foreground
       fontFamily: root.fontFamily
       onChanged: function(v) { if (root.ready) root.replay.audio = v }
@@ -293,7 +307,7 @@ Column {
     width: parent.width
     label: "Buffer storage"
     options: ["disk", "ram"]
-    value: root.ready ? root.replay.storage : "disk"
+    value: root.replayStorage
     foreground: root.foreground
     fontFamily: root.fontFamily
     onChanged: function(v) { if (root.ready) root.replay.storage = v }
@@ -332,14 +346,14 @@ Column {
         color: root.foreground
         font.family: root.fontFamily
         font.pixelSize: Style.font.caption
-        text: root.ready ? root.replay.clipDir : ""
+        text: root.replayClipDir
         onTextChanged: if (root.ready && text !== root.replay.clipDir) root.replay.clipDir = text
       }
     }
 
     Text {
       width: parent.width
-      visible: root.ready && root.replay.clipDir === ""
+      visible: root.replayClipDir === ""
       wrapMode: Text.WordWrap
       color: root.foreground
       opacity: 0.45
@@ -418,14 +432,15 @@ Column {
   Text {
     width: parent.width
     wrapMode: Text.WordWrap
-    color: root.ready && root.replay.error !== "" ? Color.urgent : root.foreground
-    opacity: root.ready && root.replay.error !== "" ? 1.0 : 0.6
+    color: root.replayError !== "" ? Color.urgent : root.foreground
+    opacity: root.replayError !== "" ? 1.0 : 0.6
     font.family: root.fontFamily
     font.pixelSize: Style.font.caption
     text: {
-      if (!root.ready) return "starting…"
-      if (root.replay.error !== "") return root.replay.error
-      if (root.replay.stockRecording) return "A screen recording is also running — both share the GPU encoder."
+      var r = root.replay
+      if (!r) return "starting…"
+      if (r.error !== "") return r.error
+      if (r.stockRecording) return "A screen recording is also running — both share the GPU encoder."
       if (root.clips && root.clips.error !== "") return root.clips.error
       return root.armed ? "Buffer running." : ""
     }

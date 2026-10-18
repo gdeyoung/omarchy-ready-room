@@ -159,6 +159,14 @@ else
 fi
 
 echo
+echo "replay tab"
+if python3 "$PLUGIN_DIR/tests/replaytab_check.py" >/dev/null 2>&1; then
+  ok "replay bindings race-free (tests/replaytab_check.py)"
+else
+  bad "replay bindings race-free (tests/replaytab_check.py)"
+fi
+
+echo
 echo "controllers"
 probe="$("$PLUGIN_DIR/bin/gc-pad-probe" 2>/dev/null)"
 if jq -e '.pads | type == "array"' <<<"$probe" >/dev/null 2>&1; then
