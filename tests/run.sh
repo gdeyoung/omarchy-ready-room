@@ -151,6 +151,14 @@ else
 fi
 
 echo
+echo "session dnd (fake omarchy-shell on PATH)"
+if python3 "$PLUGIN_DIR/tests/dnd_check.py" >/dev/null 2>&1; then
+  ok "do-not-disturb is read through isDnd, falling back to dndState (tests/dnd_check.py)"
+else
+  bad "do-not-disturb is read through isDnd, falling back to dndState (tests/dnd_check.py)"
+fi
+
+echo
 echo "gear probe"
 if python3 "$PLUGIN_DIR/tests/gear_probe_check.py" >/dev/null 2>&1; then
   ok "gear probe parser (tests/gear_probe_check.py)"

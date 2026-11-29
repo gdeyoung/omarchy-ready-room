@@ -90,11 +90,19 @@ awake_state() { # → free | manual | foreign | ours
 # reloading plugins across three monitors blows through that regularly. If a
 # failed query were read as "off" we would claim ownership of DND we never
 # turned on, and switch the user's DND off at release. Unknown is never owned.
+#
+# The stock verb is `isDnd`, which answers on/off. v1.1.0 asked for `dndState`,
+# which Omarchy 4.5.0-3 does not have — every call answered "Function not
+# found.", so the panel said "can't read do-not-disturb right now" and no
+# session could ever own or restore DND. `dndState` is tried second, for a
+# shell that still exposes it; each verb gets the full attempt count.
 dnd_state() {
-  local out attempts="${1:-2}" i
+  local out attempts="${1:-2}" i verb
   for ((i = 0; i < attempts; i++)); do
-    out="$(omarchy-shell notifications dndState 2>/dev/null | tr -d '[:space:]')"
-    [[ $out == "on" || $out == "off" ]] && { echo "$out"; return; }
+    for verb in isDnd dndState; do
+      out="$(omarchy-shell notifications "$verb" 2>/dev/null | tr -d '[:space:]')"
+      [[ $out == "on" || $out == "off" ]] && { echo "$out"; return; }
+    done
     # A shell that is still starting refuses the connection immediately rather
     # than timing out, so retrying without a pause just fails faster.
     ((i + 1 < attempts)) && sleep 1
