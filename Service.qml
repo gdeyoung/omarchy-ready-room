@@ -72,9 +72,25 @@ QtObject {
   // M6. The in-game stats overlay and its MangoHud bridge.
   property OverlayController overlay: OverlayController { pluginDir: root.pluginDir }
 
+  // The version the manifest declares, read once at mount. It used to be a
+  // constant typed here, and lagged the manifest by two releases.
+  property string version: ""
+  property FileView manifestFile: FileView {
+    path: root.pluginDir + "/manifest.json"
+    printErrors: false
+    onLoaded: root.version = root.manifestVersion(text())
+  }
+  function manifestVersion(text) {
+    try {
+      return String(JSON.parse(text).version || "")
+    } catch (e) {
+      return ""
+    }
+  }
+
   function statusJson() {
     return JSON.stringify({
-      version: "1.0.0",
+      version: root.version,
       session: root.sessionActive,
       replay: root.replayArmed,
       pads: root.padCount,

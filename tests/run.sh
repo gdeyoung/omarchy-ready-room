@@ -77,6 +77,18 @@ else
   bad "settings schema present"
 fi
 
+echo
+echo "ipc status (node)"
+if command -v node >/dev/null; then
+  if node --test "$PLUGIN_DIR/tests/status.test.mjs" >/dev/null 2>&1; then
+    ok "status.version comes from the manifest (tests/status.test.mjs)"
+  else
+    bad "status.version comes from the manifest (tests/status.test.mjs)"
+  fi
+else
+  skip "status.version comes from the manifest" "node not installed"
+fi
+
 # ---------------------------------------------------------------- live
 
 echo
