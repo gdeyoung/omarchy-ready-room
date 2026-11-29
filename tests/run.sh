@@ -89,6 +89,20 @@ else
   skip "status.version comes from the manifest" "node not installed"
 fi
 
+echo "probe deadlines (node)"
+if command -v node >/dev/null; then
+  deadline_log="$(mktemp)"
+  if node --test "$PLUGIN_DIR/tests/deadline.test.mjs" >"$deadline_log" 2>&1; then
+    ok "every one-shot command has a hard deadline (tests/deadline.test.mjs)"
+  else
+    bad "every one-shot command has a hard deadline (tests/deadline.test.mjs)"
+    grep -E '^(✖|ℹ (pass|fail))|AssertionError' "$deadline_log" | head -20 | sed 's/^/    /'
+  fi
+  rm -f "$deadline_log"
+else
+  skip "every one-shot command has a hard deadline" "node not installed"
+fi
+
 # ---------------------------------------------------------------- live
 
 echo

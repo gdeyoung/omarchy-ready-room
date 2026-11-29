@@ -5,6 +5,7 @@ import "session"
 import "replay"
 import "controllers"
 import "overlay"
+import "Probe.js" as Probe
 
 // Owner of everything that has to stay correct while nobody is looking.
 //
@@ -36,6 +37,7 @@ QtObject {
   property SessionController session: SessionController {
     pluginDir: root.pluginDir
     runtimeDir: root.runtimeDir
+    onProbeExited: function (which, label, code, status) { root.noteProbeExit(which, label, code, status) }
   }
 
   readonly property bool sessionActive: session.engaged
@@ -44,16 +46,23 @@ QtObject {
   property ReplayController replay: ReplayController {
     pluginDir: root.pluginDir
     runtimeDir: root.runtimeDir
+    onProbeExited: function (which, label, code, status) { root.noteProbeExit(which, label, code, status) }
   }
 
   readonly property bool replayArmed: replay.armed
 
   // The save-clip keybind in ~/.config/hypr/bindings.lua. State only lives
   // in the file (via gc-binds), so this reads, never remembers.
-  property BindController binds: BindController { pluginDir: root.pluginDir }
+  property BindController binds: BindController {
+    pluginDir: root.pluginDir
+    onProbeExited: function (which, label, code, status) { root.noteProbeExit(which, label, code, status) }
+  }
 
   // M3. The saved-clip list, refreshed when a clip lands rather than polled.
-  property ClipStore clipStore: ClipStore { pluginDir: root.pluginDir }
+  property ClipStore clipStore: ClipStore {
+    pluginDir: root.pluginDir
+    onProbeExited: function (which, label, code, status) { root.noteProbeExit(which, label, code, status) }
+  }
 
   property Connections clipRefresh: Connections {
     target: root.replay
@@ -61,16 +70,79 @@ QtObject {
   }
 
   // M4. Controller inventory: probed on hotplug, not polled.
-  property PadController pads: PadController { pluginDir: root.pluginDir }
+  property PadController pads: PadController {
+    pluginDir: root.pluginDir
+    onProbeExited: function (which, label, code, status) { root.noteProbeExit(which, label, code, status) }
+  }
 
   readonly property int padCount: pads.padCount
 
   // M7. Desk-gear batteries (mice, keyboards, headsets): slow-polled only
   // while the Gear tab is visible.
-  property GearController gear: GearController { pluginDir: root.pluginDir }
+  property GearController gear: GearController {
+    pluginDir: root.pluginDir
+    onProbeExited: function (which, label, code, status) { root.noteProbeExit(which, label, code, status) }
+  }
 
   // M6. The in-game stats overlay and its MangoHud bridge.
-  property OverlayController overlay: OverlayController { pluginDir: root.pluginDir }
+  property OverlayController overlay: OverlayController {
+    pluginDir: root.pluginDir
+    onProbeExited: function (which, label, code, status) { root.noteProbeExit(which, label, code, status) }
+  }
+
+  // ---- Probe lifecycle (v1.1.1) ------------------------------------------------
+  // Every one-shot command runs under a hard deadline (Probe.js), and every
+  // Process reports its exit here, keyed like Probe.DEADLINE_MS: 0 = clean,
+  // non-zero = failed. A deadline kill is 124 (timeout's TERM took), 137, or
+  // the engine's report of timeout SIGKILLing its own group — code 9 with exit
+  // status 1 (QProcess::CrashExit, which QML cannot name). `running` clears on
+  // process death, so every `.running` guard re-arms by itself; the flags set
+  // before a run come down in the same onExited handlers; a killed run's
+  // partial output fails the JSON parse. A deadline hit also puts a line in
+  // lastError — a record, replaced only by the next deadline hit — and in the
+  // controller's own error, which the tab shows and which that controller's
+  // next clean run clears.
+  property int mkdirProbeExit: -1
+  property int bootIdProbeExit: -1
+  property int sessionProbeExit: -1
+  property int sessionActionProbeExit: -1
+  property int recoverProbeExit: -1
+  property int notifyProbeExit: -1
+  property int replayProbeExit: -1
+  property int replayActionProbeExit: -1
+  property int saveProbeExit: -1
+  property int clipsProbeExit: -1
+  property int thumbProbeExit: -1
+  property int deleteProbeExit: -1
+  property int copyProbeExit: -1
+  property int bindsProbeExit: -1
+  property int bindSetProbeExit: -1
+  property int bindClearProbeExit: -1
+  property int padsProbeExit: -1
+  property int rumbleProbeExit: -1
+  property int ledProbeExit: -1
+  property int pairProbeExit: -1
+  property int gearProbeExit: -1
+  property int whichProbeExit: -1
+  property int probeFailures: 0      // non-zero exits since load
+  property int probeDeadlines: 0     // of those, runs killed at their deadline
+  property string lastError: ""      // the most recent deadline notice line
+
+  function noteProbeExit(which: string, label: string, code: int, status: int) {
+    root[which + "ProbeExit"] = code
+    if (code !== 0) root.probeFailures++
+    if (code === 124 || code === 137 || (code === 9 && status === 1)) {
+      root.probeDeadlines++
+      root.lastError = label + " hit its " + Probe.DEADLINE_MS[which] / 1000 + " s limit"
+    }
+  }
+
+  // The `status` IPC verb reports this under `probe`.
+  function probeStatus() {
+    var out = { failures: root.probeFailures, deadlines: root.probeDeadlines, deadlineMs: Probe.DEADLINE_MS }
+    for (var key in Probe.DEADLINE_MS) out[key + "Exit"] = root[key + "ProbeExit"]
+    return out
+  }
 
   // The version the manifest declares, read once at mount. It used to be a
   // constant typed here, and lagged the manifest by two releases.
@@ -97,21 +169,31 @@ QtObject {
       padsClaimed: root.pads.claimedCount,
       overlay: root.overlay.enabled,
       runtimeDir: root.runtimeDir,
-      bootId: root.bootId
+      bootId: root.bootId,
+      // v1.1.1: every one-shot command's exit, the counters and the most
+      // recent deadline notice.
+      probe: root.probeStatus(),
+      lastError: root.lastError
     })
   }
 
   // FileView will not create a parent directory, so the runtime dir is made
   // once at mount rather than lazily inside a save path.
   property Process runtimeDirProcess: Process {
-    command: ["mkdir", "-p", root.runtimeDir]
+    command: Probe.wrap(Probe.DEADLINE_MS.mkdir, ["mkdir", "-p", root.runtimeDir])
+    onExited: function (code, status) {
+      root.noteProbeExit("mkdir", "Runtime directory setup", code, status)
+    }
   }
 
   property Process bootIdProcess: Process {
-    command: ["cat", "/proc/sys/kernel/random/boot_id"]
+    command: Probe.wrap(Probe.DEADLINE_MS.bootId, ["cat", "/proc/sys/kernel/random/boot_id"])
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: root.bootId = String(text).trim()
+    }
+    onExited: function (code, status) {
+      root.noteProbeExit("bootId", "Boot id read", code, status)
     }
   }
 
