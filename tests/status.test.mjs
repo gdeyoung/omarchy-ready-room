@@ -42,3 +42,16 @@ test("manifestVersion(): the manifest's version, or \"\" when it cannot be read"
   assert.equal(manifestVersion("{}"), "", "a manifest without a version must not invent one");
   assert.equal(manifestVersion('{"version":3}'), "3", "typed as a string, whatever JSON says");
 });
+
+test("the release is v1.1.1 everywhere a human or a script may look", () => {
+  assert.equal(manifest.version, "1.1.1", "manifest.json version");
+  const readme = readFileSync(path.join(root, "README.md"), "utf8");
+  // The README's changelog entry for this release, in the format the owner's
+  // other plugins use (## Changelog / ### vX.Y.Z), and the status line.
+  assert.match(readme, /\n## Changelog\n[\s\S]*\n### v1\.1\.1\n/);
+  assert.match(readme, /\*\*Status: v1\.1\.1\.\*\*/);
+  // Every release the README lists is one the manifest has reached.
+  for (const m of readme.matchAll(/\n### v(\d+\.\d+\.\d+)\n/g)) {
+    assert.ok(m[1] <= manifest.version, `README lists v${m[1]} but the manifest is at ${manifest.version}`);
+  }
+});
