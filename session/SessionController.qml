@@ -1,6 +1,7 @@
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import "../Probe.js" as Probe
 
 // The QML face of bin/gc-session.
 //
@@ -8,6 +9,13 @@ import Quickshell.Io
 // when the shell is dead, and a user with a stranded DND should be able to run
 // `gc-session release` from a terminal without Quickshell being involved. This
 // object runs it, parses it, and watches for the state drifting underneath us.
+//
+// v1.1.1: every command runs under a hard deadline (Probe.js) and reports its
+// exit to the service (noteExit → probeExited). `status` runs on every panel
+// open and every marker change behind probeProcess.running; engage/release are
+// behind `busy`. A run killed at its deadline clears the guard like any other
+// death and the tab shows the notice line instead of a session state it does
+// not have.
 QtObject {
   id: root
 
@@ -24,6 +32,21 @@ QtObject {
   property string rival: ""
   property bool busy: false
   property string lastError: ""
+
+  // ---- Probe lifecycle (v1.1.1) ------------------------------------------------
+  // Handed to Service.qml, which counts it into `status.probe` and `lastError`.
+  signal probeExited(string which, string label, int code, int status)
+
+  function noteExit(which, label, code, status) {
+    // 124: timeout's TERM took. 137: timeout's KILL took. 9 + exit status 1:
+    // timeout SIGKILLed its own process group because the helper ignored TERM,
+    // and the engine reports that as QProcess::CrashExit — a bare `status` of
+    // 1 here is that value, not a boolean.
+    root.probeExited(which, label, code, status)
+    if (code === 124 || code === 137 || (code === 9 && status === 1)) {
+      root.lastError = label + " hit its " + Probe.DEADLINE_MS[which] / 1000 + " s limit"
+    }
+  }
 
   // Which switches the session is allowed to touch. Persisted inline on the
   // widget entry, so a user who never wants Ready Room near their night light
@@ -57,8 +80,10 @@ QtObject {
 
   signal probed()
 
-  function script(args) {
-    return [root.pluginDir + "/bin/gc-session"].concat(args)
+  // [timeout -k 1 <s>, /bin/bash, gc-session, …]: the deadline is per command
+  // (Probe.js); every caller below names its key.
+  function script(key, args) {
+    return Probe.script(Probe.DEADLINE_MS[key], root.pluginDir + "/bin/gc-session", args)
   }
 
   // `status` rather than `probe`: it carries the snapshot too, and without the
@@ -67,7 +92,7 @@ QtObject {
   // panel looks like it is refusing to manage something it is managing.
   function refresh() {
     if (probeProcess.running) return
-    probeProcess.command = script(["status"])
+    probeProcess.command = script("session", ["status"])
     probeProcess.running = true
   }
 
@@ -91,7 +116,7 @@ QtObject {
 
   function run(args) {
     busy = true
-    actionProcess.command = script(args)
+    actionProcess.command = script("sessionAction", args)
     actionProcess.running = true
   }
 
@@ -131,6 +156,9 @@ QtObject {
       waitForEnd: true
       onStreamFinished: root.applyProbe(text)
     }
+    onExited: function (code, status) {
+      root.noteExit("session", "Session status read", code, status)
+    }
   }
 
   property Process actionProcess: Process {
@@ -139,8 +167,9 @@ QtObject {
       waitForEnd: true
       onStreamFinished: if (String(text).trim() !== "") root.lastError = String(text).trim()
     }
-    onExited: function(code) {
+    onExited: function (code, status) {
       root.busy = false
+      root.noteExit("sessionAction", "Session change", code, status)
       root.refresh()
     }
   }
@@ -164,17 +193,24 @@ QtObject {
         // user's setting stranded.
         if (deferred) retryTimer.restart()
         if (restored.length > 0) {
-          notify.command = ["omarchy-notification-send", "-g", "󰊴", "-u", "normal", "-t", "6000",
+          notify.command = Probe.wrap(Probe.DEADLINE_MS.notify, ["omarchy-notification-send", "-g", "󰊴", "-u", "normal", "-t", "6000",
                             "Ready Room",
-                            "Restored " + restored.join(", ") + " after the shell restarted"]
+                            "Restored " + restored.join(", ") + " after the shell restarted"])
           notify.running = true
         }
         root.refresh()
       }
     }
+    onExited: function (code, status) {
+      root.noteExit("recover", "Session recovery", code, status)
+    }
   }
 
-  property Process notify: Process {}
+  property Process notify: Process {
+    onExited: function (code, status) {
+      root.noteExit("notify", "Restored notice", code, status)
+    }
+  }
 
   // Backs off rather than hammering: a shell that is not answering yet needs
   // seconds, not milliseconds, and the claim on disk is safe in the meantime.
@@ -184,7 +220,7 @@ QtObject {
     onTriggered: {
       if (root.retryAttempt >= 5) return
       root.retryAttempt++
-      root.recoverProcess.command = root.script(["recover"])
+      root.recoverProcess.command = root.script("recover", ["recover"])
       root.recoverProcess.running = true
     }
   }
@@ -201,7 +237,7 @@ QtObject {
   }
 
   function start() {
-    recoverProcess.command = script(["recover"])
+    recoverProcess.command = script("recover", ["recover"])
     recoverProcess.running = true
   }
 }

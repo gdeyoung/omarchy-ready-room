@@ -1,16 +1,39 @@
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import "../Probe.js" as Probe
 
 // Owns the stats overlay and the process feeding it.
 //
 // The streamer runs only while the overlay is shown — no overlay, no
 // subprocess, no nvidia-smi call every second. Turning the overlay off is
 // therefore genuinely free rather than just invisible.
+//
+// v1.1.1: the one MangoHud detection runs under a hard deadline (Probe.js) and
+// reports its exit to the service (noteExit → probeExited). The stats streamer
+// is a subscription, not a probe: it runs until the overlay is turned off, so
+// it carries no deadline and is marked `// long-lived:`. The two
+// execDetached calls (the install terminal and the MangoHud config write) are
+// not Process objects and are left as they are.
 QtObject {
   id: root
 
   property string pluginDir: ""
+
+  // ---- Probe lifecycle (v1.1.1) ------------------------------------------------
+  // Handed to Service.qml, which counts it into `status.probe` and `lastError`.
+  signal probeExited(string which, string label, int code, int status)
+
+  function noteExit(which, label, code, status) {
+    // 124: timeout's TERM took. 137: timeout's KILL took. 9 + exit status 1:
+    // timeout SIGKILLed its own process group because the helper ignored TERM,
+    // and the engine reports that as QProcess::CrashExit — a bare `status` of
+    // 1 here is that value, not a boolean.
+    root.probeExited(which, label, code, status)
+    if (code === 124 || code === 137 || (code === 9 && status === 1)) {
+      root.error = label + " hit its " + Probe.DEADLINE_MS[which] / 1000 + " s limit"
+    }
+  }
 
   property bool enabled: false
   property string corner: "top-right"
@@ -34,7 +57,7 @@ QtObject {
   function toggle() { enabled = !enabled }
 
   function detectMangohud() {
-    whichProcess.command = ["sh", "-c", "command -v mangohud >/dev/null && echo yes || echo no"]
+    whichProcess.command = Probe.wrap(Probe.DEADLINE_MS.which, ["sh", "-c", "command -v mangohud >/dev/null && echo yes || echo no"])
     whichProcess.running = true
   }
 
@@ -64,7 +87,7 @@ QtObject {
 
   onEnabledChanged: {
     if (enabled) {
-      statsProcess.command = [root.pluginDir + "/bin/gc-stats",
+      statsProcess.command = [root.pluginDir + "/bin/gc-stats", // long-lived: stats stream, stopped by turning the overlay off
                               "--interval", String(root.interval)]
       statsProcess.running = true
     } else {
@@ -85,7 +108,7 @@ QtObject {
         else if (m.t === "hello") { root.gpuKind = String(m.gpu || ""); root.error = "" }
       }
     }
-    onExited: function(code) {
+    onExited: function (code, status) {
       if (root.enabled && code !== 0) {
         root.error = "the stats helper stopped unexpectedly"
         root.enabled = false
@@ -97,6 +120,9 @@ QtObject {
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: root.mangohudInstalled = String(text).trim() === "yes"
+    }
+    onExited: function (code, status) {
+      root.noteExit("which", "MangoHud detection", code, status)
     }
   }
 

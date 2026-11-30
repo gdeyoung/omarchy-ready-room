@@ -11,7 +11,7 @@ don't know about each other.
 instant replay · replay buffer · clip capture · screen recording ·
 gpu-screen-recorder · overlay · stats · FPS · MangoHud · Hyprland · Quickshell**
 
-> **Status: v1.0.0.** All four tabs work; the save-clip keybind is set from the panel. Built and verified against a real
+> **Status: v1.1.1.** All four tabs work; the save-clip keybind is set from the panel. Built and verified against a real
 > Xbox One S on the `xone` driver, an Xbox Wireless Adapter, and
 > gpu-screen-recorder 6.1.
 
@@ -120,6 +120,40 @@ every button and axis matches `docs/STEAM-CONTROLLER.md`. When Steam or a Proton
 game takes it over, the panel names the program holding it instead of calling it
 disconnected. The silhouette and axis directions are still unverified — that doc
 says what to check.
+
+## Changelog
+
+### v1.1.1
+
+- Do-not-disturb works again. `bin/gc-session` asked the stock shell for
+  `notifications dndState`, which Omarchy 4.5.0-3 does not have (its
+  notifications plugin exposes `isDnd`), so the Session tab showed "can't read
+  do-not-disturb right now" and a session could never own or restore DND.
+  `dnd_state()` now tries `isDnd` first and `dndState` second, two attempts
+  each, same rule as before: unknown is never owned.
+- `status.version` comes from `manifest.json` instead of a constant typed into
+  `Service.qml`, which still said 1.0.0.
+- Every one-shot command now runs under a hard deadline (`Probe.js`,
+  `timeout -k 1`; marketplace review #16029 on a sibling plugin). 24 of the 27
+  `Process` blocks ran bare — the recurring probes behind `.running` guards,
+  the writes behind `busy` — so a helper hung on a daemon that was not
+  answering kept its tab from refreshing, or its toggle busy, until the shell
+  restarted. A stalled run is TERM'd then KILL'd with its descendants, exits
+  124 or 137 (or `code 9` with exit status 1, the engine's report of the
+  KILL), its partial output fails the JSON parse, and the next tick retries:
+  `probing`, `loading` and `busy` also come down in `onExited`, and a tab
+  shows the notice line instead of a loading state that never ends.
+  Deadlines: 2–3 s for the reads (10 s for session status, whose script has a
+  5 s shell-IPC timeout of its own per call; 15 s for the gear probe, whose
+  `upower --dump` runs under a 10 s bound; 10 s for a thumbnail), 5 s for
+  fire-and-forget actions, 10 s for rumble (it sleeps for the effect, clamped
+  to 5 s), 30 s for replay arm/disarm and the keybind set, 60 s for
+  engage/release/recover. Exit codes and deadline hits are in
+  `omarchy-shell readyroom status` under `probe`, the last notice under
+  `lastError`. The inotify hotplug watch, the live pad input stream and the
+  stats overlay stream are long-lived and stay unwrapped on purpose, as do
+  the two that launch a program for you (`xdg-open` on a clip, `nautilus` on
+  its folder) — a deadline there would kill the player it just opened.
 
 ## Development
 

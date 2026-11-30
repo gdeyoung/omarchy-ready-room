@@ -1,6 +1,7 @@
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import "../Probe.js" as Probe
 
 // Controller inventory: which pads are here, what they are, and what each one
 // can actually do.
@@ -8,6 +9,13 @@ import Quickshell.Io
 // The probe is a one-shot subprocess, fired when a device node appears or
 // disappears and when the panel opens. A pad being switched on is a rare event,
 // so it is watched for rather than polled.
+//
+// v1.1.1: the one-shot commands (probe, rumble, LED write, pairing) run under
+// a hard deadline (Probe.js) and report their exit to the service (noteExit →
+// probeExited); `probing` comes down in onExited. The two watchers — the
+// inotify hotplug watch and the live input stream — are subscriptions, not
+// probes: they run until the thing they watch goes away, so they carry no
+// deadline and are marked `// long-lived:`.
 QtObject {
   id: root
 
@@ -22,6 +30,21 @@ QtObject {
   property var claimed: []
   property string error: ""
   property bool probing: false
+
+  // ---- Probe lifecycle (v1.1.1) ------------------------------------------------
+  // Handed to Service.qml, which counts it into `status.probe` and `lastError`.
+  signal probeExited(string which, string label, int code, int status)
+
+  function noteExit(which, label, code, status) {
+    // 124: timeout's TERM took. 137: timeout's KILL took. 9 + exit status 1:
+    // timeout SIGKILLed its own process group because the helper ignored TERM,
+    // and the engine reports that as QProcess::CrashExit — a bare `status` of
+    // 1 here is that value, not a boolean.
+    root.probeExited(which, label, code, status)
+    if (code === 124 || code === 137 || (code === 9 && status === 1)) {
+      root.error = label + " hit its " + Probe.DEADLINE_MS[which] / 1000 + " s limit"
+    }
+  }
 
   // Set by the panel so the 30s safety poll only runs while someone is looking.
   property bool watching: false
@@ -57,7 +80,7 @@ QtObject {
     stopStream()
     if (!node) return
     root.streamNode = node
-    streamProcess.command = [root.pluginDir + "/bin/gc-pads", node, "--hz", "60"]
+    streamProcess.command = [root.pluginDir + "/bin/gc-pads", node, "--hz", "60"] // long-lived: live pad input stream, killed by stopStream()
     streamProcess.running = true
   }
 
@@ -92,14 +115,14 @@ QtObject {
   function refresh() {
     if (probeProcess.running) return
     root.probing = true
-    probeProcess.command = [root.pluginDir + "/bin/gc-pad-probe"]
+    probeProcess.command = Probe.wrap(Probe.DEADLINE_MS.pads, [root.pluginDir + "/bin/gc-pad-probe"])
     probeProcess.running = true
   }
 
   function rumble(node, strong, weak, ms) {
     if (!node) return
-    rumbleProcess.command = [root.pluginDir + "/bin/gc-rumble", node,
-                             String(strong || 70), String(weak || 40), String(ms || 600)]
+    rumbleProcess.command = Probe.wrap(Probe.DEADLINE_MS.rumble, [root.pluginDir + "/bin/gc-rumble", node,
+                             String(strong || 70), String(weak || 40), String(ms || 600)])
     rumbleProcess.running = true
   }
 
@@ -108,8 +131,8 @@ QtObject {
   // the rule is in place, so this never fails silently.
   function startPairing() {
     if (!dongle || !dongle.writable) return
-    pairProcess.command = ["sh", "-c",
-      "echo 1 > " + shellQuote(dongle.path + "/pairing")]
+    pairProcess.command = Probe.wrap(Probe.DEADLINE_MS.pair, ["sh", "-c",
+      "echo 1 > " + shellQuote(dongle.path + "/pairing")])
     pairProcess.running = true
   }
 
@@ -162,8 +185,8 @@ QtObject {
 
   function writeLed(ledPath, value) {
     if (!ledPath) return
-    ledProcess.command = ["sh", "-c",
-      "echo " + String(value) + " > " + shellQuote(ledPath + "/brightness")]
+    ledProcess.command = Probe.wrap(Probe.DEADLINE_MS.led, ["sh", "-c",
+      "echo " + String(value) + " > " + shellQuote(ledPath + "/brightness")])
     ledProcess.running = true
   }
 
@@ -185,7 +208,11 @@ QtObject {
                              root.pluginDir + "/bin/gc-udev"])
   }
 
-  property Process ledProcess: Process {}
+  property Process ledProcess: Process {
+    onExited: function (code, status) {
+      root.noteExit("led", "LED write", code, status)
+    }
+  }
 
   function shellQuote(s) { return "'" + String(s).replace(/'/g, "'\\''") + "'" }
 
@@ -206,7 +233,10 @@ QtObject {
         root.probing = false
       }
     }
-    onExited: root.probing = false
+    onExited: function (code, status) {
+      root.probing = false
+      root.noteExit("pads", "Controller probe", code, status)
+    }
   }
 
   property Process rumbleProcess: Process {
@@ -219,9 +249,17 @@ QtObject {
         } catch (e) { root.rumbleFinished("") }
       }
     }
+    onExited: function (code, status) {
+      root.noteExit("rumble", "Rumble", code, status)
+    }
   }
 
-  property Process pairProcess: Process { onExited: root.refresh() }
+  property Process pairProcess: Process {
+    onExited: function (code, status) {
+      root.noteExit("pair", "Dongle pairing", code, status)
+      root.refresh()
+    }
+  }
 
   // Hotplug.
   //
@@ -233,7 +271,7 @@ QtObject {
   // it costs one sleeping process.
   property Process hotplug: Process {
     running: true
-    command: ["inotifywait", "-m", "-q", "-e", "create,delete,move",
+    command: ["inotifywait", "-m", "-q", "-e", "create,delete,move", // long-lived: inotify watch, see onExited for the fallback
               "--format", "%f", "/dev/input", "/sys/class/power_supply"]
     stdout: SplitParser {
       // Every device node change lands here, so coalesce: plugging in one pad
@@ -241,7 +279,7 @@ QtObject {
       // its own probe.
       onRead: function(line) { debounce.restart() }
     }
-    onExited: function(code) {
+    onExited: function (code, status) {
       // inotify-tools missing, or the watch died. Fall back to polling rather
       // than silently never noticing a controller again.
       if (root.hotplugFailed) return

@@ -77,6 +77,32 @@ else
   bad "settings schema present"
 fi
 
+echo
+echo "ipc status (node)"
+if command -v node >/dev/null; then
+  if node --test "$PLUGIN_DIR/tests/status.test.mjs" >/dev/null 2>&1; then
+    ok "status.version comes from the manifest (tests/status.test.mjs)"
+  else
+    bad "status.version comes from the manifest (tests/status.test.mjs)"
+  fi
+else
+  skip "status.version comes from the manifest" "node not installed"
+fi
+
+echo "probe deadlines (node)"
+if command -v node >/dev/null; then
+  deadline_log="$(mktemp)"
+  if node --test "$PLUGIN_DIR/tests/deadline.test.mjs" >"$deadline_log" 2>&1; then
+    ok "every one-shot command has a hard deadline (tests/deadline.test.mjs)"
+  else
+    bad "every one-shot command has a hard deadline (tests/deadline.test.mjs)"
+    grep -E '^(✖|ℹ (pass|fail))|AssertionError' "$deadline_log" | head -20 | sed 's/^/    /'
+  fi
+  rm -f "$deadline_log"
+else
+  skip "every one-shot command has a hard deadline" "node not installed"
+fi
+
 # ---------------------------------------------------------------- live
 
 echo
@@ -148,6 +174,14 @@ else
   else
     bad "power profiles are enumerated"
   fi
+fi
+
+echo
+echo "session dnd (fake omarchy-shell on PATH)"
+if python3 "$PLUGIN_DIR/tests/dnd_check.py" >/dev/null 2>&1; then
+  ok "do-not-disturb is read through isDnd, falling back to dndState (tests/dnd_check.py)"
+else
+  bad "do-not-disturb is read through isDnd, falling back to dndState (tests/dnd_check.py)"
 fi
 
 echo

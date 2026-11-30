@@ -1,6 +1,7 @@
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import "../Probe.js" as Probe
 
 // Owns the replay buffer process and the socket we talk to it through.
 //
@@ -9,6 +10,12 @@ import Quickshell.Io
 // was written. Watching the output directory and guessing which file appeared
 // is the alternative, and it is wrong the moment two saves land in the same
 // second.
+//
+// v1.1.1: every one-shot command runs under a hard deadline (Probe.js) and
+// reports its exit to the service (noteExit → probeExited). `status` runs on
+// panel open and after arm/disarm behind statusProcess.running; arm/disarm are
+// behind `busy`. The gsr socket (below) is a long-lived connection, not a
+// Process, and carries no deadline.
 QtObject {
   id: root
 
@@ -22,6 +29,21 @@ QtObject {
   property string error: ""
   property string lastClip: ""
   property bool stockRecording: false
+
+  // ---- Probe lifecycle (v1.1.1) ------------------------------------------------
+  // Handed to Service.qml, which counts it into `status.probe` and `lastError`.
+  signal probeExited(string which, string label, int code, int status)
+
+  function noteExit(which, label, code, status) {
+    // 124: timeout's TERM took. 137: timeout's KILL took. 9 + exit status 1:
+    // timeout SIGKILLed its own process group because the helper ignored TERM,
+    // and the engine reports that as QProcess::CrashExit — a bare `status` of
+    // 1 here is that value, not a boolean.
+    root.probeExited(which, label, code, status)
+    if (code === 124 || code === 137 || (code === 9 && status === 1)) {
+      root.error = label + " hit its " + Probe.DEADLINE_MS[which] / 1000 + " s limit"
+    }
+  }
 
   // Config, mirrored from the widget's inline settings.
   property int seconds: 300
@@ -40,11 +62,15 @@ QtObject {
 
   signal clipSaved(string path)
 
-  function script(args) { return [root.pluginDir + "/bin/gc-replay"].concat(args) }
+  // [timeout -k 1 <s>, /bin/bash, gc-replay, …]: the deadline is per command
+  // (Probe.js); every caller below names its key.
+  function script(key, args) {
+    return Probe.script(Probe.DEADLINE_MS[key], root.pluginDir + "/bin/gc-replay", args)
+  }
 
   function refresh() {
     if (statusProcess.running) return
-    statusProcess.command = script(["status"])
+    statusProcess.command = script("replay", ["status"])
     statusProcess.running = true
   }
 
@@ -58,14 +84,14 @@ QtObject {
       "--quality", quality,
       "--audio", audio]
     if (clipDir !== "") args = args.concat(["--dir", clipDir])
-    actionProcess.command = script(args)
+    actionProcess.command = script("replayAction", args)
     actionProcess.running = true
   }
 
   function disarm() {
     if (busy) return
     busy = true
-    actionProcess.command = script(["disarm"])
+    actionProcess.command = script("replayAction", ["disarm"])
     actionProcess.running = true
   }
 
@@ -85,7 +111,7 @@ QtObject {
     }
     // The socket is only connected while the panel has the controller alive;
     // a keybinding save with no connection falls back to the CLI.
-    saveProcess.command = script(secs && secs > 0 ? ["save", String(secs)] : ["save"])
+    saveProcess.command = script("save", secs && secs > 0 ? ["save", String(secs)] : ["save"])
     saveProcess.running = true
   }
 
@@ -111,6 +137,9 @@ QtObject {
 
   property Process statusProcess: Process {
     stdout: StdioCollector { waitForEnd: true; onStreamFinished: root.applyStatus(text) }
+    onExited: function (code, status) {
+      root.noteExit("replay", "Replay status read", code, status)
+    }
   }
 
   property Process actionProcess: Process {
@@ -138,7 +167,11 @@ QtObject {
         try { root.error = String(JSON.parse(t).error || t) } catch (e) { root.error = t }
       }
     }
-    onExited: { root.busy = false; root.refresh() }
+    onExited: function (code, status) {
+      root.busy = false
+      root.noteExit("replayAction", "Replay arm/disarm", code, status)
+      root.refresh()
+    }
   }
 
   property Process saveProcess: Process {
@@ -151,6 +184,9 @@ QtObject {
           else if (r.ok === false) root.error = String(r.error || "save failed")
         } catch (e) { /* the -sc hook will surface the path */ }
       }
+    }
+    onExited: function (code, status) {
+      root.noteExit("save", "Replay save", code, status)
     }
   }
 
